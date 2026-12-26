@@ -1,0 +1,132 @@
+name: Build Nusantara Android APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nusantara-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Validate and export Android APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate project or extract Stage 19 bundle
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "${GITHUB_WORKSPACE}/project.godot" ]]; then
+            project_dir="${GITHUB_WORKSPACE}"
+          elif [[ -f "${GITHUB_WORKSPACE}/Nusantara_Tahap19_AndroidReady.zip" ]]; then
+            extract_root="${RUNNER_TEMP}/nusantara-stage19"
+            mkdir -p "${extract_root}"
+            unzip -oq "${GITHUB_WORKSPACE}/Nusantara_Tahap19_AndroidReady.zip" -d "${extract_root}"
+            if [[ -f "${extract_root}/project.godot" ]]; then
+              project_dir="${extract_root}"
+            else
+              project_file="$(find "${extract_root}" -type f -name project.godot -print -quit)"
+              if [[ -z "${project_file}" ]]; then
+                echo "::error::project.godot tidak ditemukan di dalam arsip Stage 19."
+                exit 1
+              fi
+              project_dir="$(dirname "${project_file}")"
+            fi
+          else
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            echo "Proyek belum diunggah. Tambahkan Nusantara_Tahap19_AndroidReady.zip atau berkas proyek Godot ke root repository."
+            exit 0
+          fi
+          echo "ready=true" >> "${GITHUB_OUTPUT}"
+          echo "project_dir=${project_dir}" >> "${GITHUB_OUTPUT}"
+          echo "Proyek ditemukan di: ${project_dir}"
+
+      - name: Set up Java 17
+        if: steps.source.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: steps.source.outputs.ready == 'true'
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android build packages
+        if: steps.source.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;23.2.8568313" \
+            "cmake;3.10.2.4988404"
+
+      - name: Set up Godot 4.4.1 and export templates
+        if: steps.source.outputs.ready == 'true'
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.4.1
+          use-dotnet: false
+          include-templates: true
+
+      - name: Configure Godot Android SDK paths
+        if: steps.source.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+
+      - name: Run static checks and seven project tests
+        if: steps.source.outputs.ready == 'true'
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./build_apk.sh
+          ./build_apk.sh --validate-only
+
+      - name: Export debug APK
+        if: steps.source.outputs.ready == 'true'
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          godot --headless --path . --export-debug "Android" build/nusantara.apk
+          test -s build/nusantara.apk
+          file build/nusantara.apk
+          sha256sum build/nusantara.apk | tee build/nusantara.apk.sha256
+
+      - name: Upload APK artifact
+        if: steps.source.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nusantara-Zaman-Kerajaan-Android-APK
+          path: ${{ steps.source.outputs.project_dir }}/build/nusantara.apk
+          if-no-files-found: error
+          retention-days: 30
