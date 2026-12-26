@@ -27,7 +27,7 @@ for test_name in controls economy kingdom army ai simpan suasana; do
         exit 1
     fi
     cat "$log_file"
-    if grep -qE 'GAGAL|SCRIPT ERROR|SHADER ERROR|Parse Error|ERROR:' "$log_file"; then
+    if grep -qE 'SCRIPT ERROR|SHADER ERROR|Parse Error|ERROR:|: GAGAL$|^GAGAL [^:]|^GAGAL:[[:space:]]*[1-9][0-9]*([[:space:]]|$)' "$log_file"; then
         rm -f "$log_file"
         echo "TES $test_name melaporkan error." >&2
         exit 1
