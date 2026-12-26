@@ -34,7 +34,8 @@ jobs:
             bundle="${RUNNER_TEMP}/Nusantara_Tahap19_AndroidReady.tar.gz"
             extract_root="${RUNNER_TEMP}/nusantara-stage19"
             cat "${GITHUB_WORKSPACE}"/Nusantara_Tahap19_AndroidReady.tar.gz.part* | base64 --decode > "${bundle}"
-            tar -tzf "${bundle}" | grep -q '^nusantara/project.godot$'
+            tar -tzf "${bundle}" > "${RUNNER_TEMP}/nusantara-archive-list.txt"
+            grep -Fqx 'nusantara/project.godot' "${RUNNER_TEMP}/nusantara-archive-list.txt"
             mkdir -p "${extract_root}"
             tar -xzf "${bundle}" -C "${extract_root}"
             cp -a "${extract_root}/nusantara/." "${GITHUB_WORKSPACE}/"
