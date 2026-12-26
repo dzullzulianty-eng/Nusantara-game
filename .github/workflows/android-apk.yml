@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: nusantara-android-${{ github.ref }}
@@ -18,80 +18,51 @@ jobs:
   build-android:
     name: Validate and export Android APK
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract the complete Stage 19 source bundle
-        id: source
+      - name: Confirm complete Godot project
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f "${GITHUB_WORKSPACE}/project.godot" ]]; then
-            project_dir="${GITHUB_WORKSPACE}"
-          elif compgen -G "${GITHUB_WORKSPACE}/Nusantara_Tahap19_AndroidReady.tar.gz.part*" >/dev/null; then
-            bundle="${RUNNER_TEMP}/Nusantara_Tahap19_AndroidReady.tar.gz"
-            extract_root="${RUNNER_TEMP}/nusantara-stage19"
-            cat "${GITHUB_WORKSPACE}"/Nusantara_Tahap19_AndroidReady.tar.gz.part* | base64 --decode > "${bundle}"
-            tar -tzf "${bundle}" > "${RUNNER_TEMP}/nusantara-archive-list.txt"
-            grep -Fqx 'nusantara/project.godot' "${RUNNER_TEMP}/nusantara-archive-list.txt"
-            mkdir -p "${extract_root}"
-            tar -xzf "${bundle}" -C "${extract_root}"
-            cp -a "${extract_root}/nusantara/." "${GITHUB_WORKSPACE}/"
-            rm -f "${GITHUB_WORKSPACE}"/Nusantara_Tahap19_AndroidReady.tar.gz.part*
-            project_dir="${GITHUB_WORKSPACE}"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            if ! git diff --cached --quiet; then
-              git commit -m "chore: add Nusantara Tahap 19 Godot project sources"
-              git push origin "HEAD:main"
-            fi
-          else
-            echo "ready=false" >> "${GITHUB_OUTPUT}"
-            echo "Sumber proyek belum tersedia; unggah paket Tahap 19 terlebih dahulu."
-            exit 0
-          fi
-          test -f "${project_dir}/project.godot"
-          echo "ready=true" >> "${GITHUB_OUTPUT}"
-          echo "project_dir=${project_dir}" >> "${GITHUB_OUTPUT}"
-          echo "Proyek Godot siap: ${project_dir}"
+          test -s project.godot
+          test -s main.tscn
+          test -s export_presets.cfg
+          test -s build_apk.sh
+          echo "Project root: $GITHUB_WORKSPACE"
 
       - name: Set up Python 3.11
-        if: steps.source.outputs.ready == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: ${{ steps.source.outputs.project_dir }}/requirements-build.txt
+          cache-dependency-path: requirements-build.txt
 
-      - name: Install project build dependencies and generate audio
-        if: steps.source.outputs.ready == 'true'
-        working-directory: ${{ steps.source.outputs.project_dir }}
+      - name: Install project build dependencies and generate menu/audio
         shell: bash
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install -r requirements-build.txt
+          python tools/check.py
+          python tools/audit.py
           python tools/make_menu.py
           python tools/make_audio.py
           test -s audio/tenang.wav
           test -s audio/alam.wav
 
       - name: Set up Java 17
-        if: steps.source.outputs.ready == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
-        if: steps.source.outputs.ready == 'true'
         uses: android-actions/setup-android@v4
 
       - name: Install Android build packages and debug keystore
-        if: steps.source.outputs.ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -113,7 +84,6 @@ jobs:
           fi
 
       - name: Set up Godot 4.4.1 and Android export templates
-        if: steps.source.outputs.ready == 'true'
         uses: chickensoft-games/setup-godot@v2
         with:
           version: 4.4.1
@@ -121,7 +91,6 @@ jobs:
           include-templates: true
 
       - name: Configure Godot Android SDK paths
-        if: steps.source.outputs.ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -136,18 +105,13 @@ jobs:
           export/android/java_sdk_path = "$JAVA_HOME"
           EOF
 
-      - name: Run static checks and all seven Godot tests
-        if: steps.source.outputs.ready == 'true'
-        working-directory: ${{ steps.source.outputs.project_dir }}
+      - name: Import all Godot resources
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x ./build_apk.sh
-          ./build_apk.sh --validate-only
+          godot --headless --editor --path . --import
 
       - name: Export Android debug APK
-        if: steps.source.outputs.ready == 'true'
-        working-directory: ${{ steps.source.outputs.project_dir }}
         shell: bash
         run: |
           set -euo pipefail
@@ -158,10 +122,55 @@ jobs:
           sha256sum build/nusantara.apk | tee build/nusantara.apk.sha256
 
       - name: Upload Android APK artifact
-        if: steps.source.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Nusantara-Zaman-Kerajaan-Android-APK
-          path: ${{ steps.source.outputs.project_dir }}/build/nusantara.apk
+          path: build/nusantara.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload APK checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nusantara-APK-SHA256
+          path: build/nusantara.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  test-suite:
+    name: Run all seven Godot runtime tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Install project build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+          python tools/make_menu.py
+          python tools/make_audio.py
+
+      - name: Set up Godot 4.4.1 and test templates
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.4.1
+          use-dotnet: false
+          include-templates: true
+
+      - name: Run static checks and all seven Godot tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./build_apk.sh
+          ./build_apk.sh --validate-only
