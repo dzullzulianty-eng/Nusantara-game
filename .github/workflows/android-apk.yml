@@ -46,10 +46,10 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install -r requirements-build.txt
-          python tools/check.py
-          python tools/audit.py
           python tools/make_menu.py
           python tools/make_audio.py
+          python tools/check.py
+          python tools/audit.py
           test -s audio/tenang.wav
           test -s audio/alam.wav
 
