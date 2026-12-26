@@ -2,15 +2,13 @@ name: Build Nusantara Android APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: nusantara-android-${{ github.ref }}
@@ -20,40 +18,64 @@ jobs:
   build-android:
     name: Validate and export Android APK
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate project or extract Stage 19 bundle
+      - name: Extract the complete Stage 19 source bundle
         id: source
         shell: bash
         run: |
           set -euo pipefail
           if [[ -f "${GITHUB_WORKSPACE}/project.godot" ]]; then
             project_dir="${GITHUB_WORKSPACE}"
-          elif [[ -f "${GITHUB_WORKSPACE}/Nusantara_Tahap19_AndroidReady.zip" ]]; then
+          elif compgen -G "${GITHUB_WORKSPACE}/Nusantara_Tahap19_AndroidReady.tar.gz.part*" >/dev/null; then
+            bundle="${RUNNER_TEMP}/Nusantara_Tahap19_AndroidReady.tar.gz"
             extract_root="${RUNNER_TEMP}/nusantara-stage19"
+            cat "${GITHUB_WORKSPACE}"/Nusantara_Tahap19_AndroidReady.tar.gz.part* | base64 --decode > "${bundle}"
+            tar -tzf "${bundle}" | grep -q '^nusantara/project.godot$'
             mkdir -p "${extract_root}"
-            unzip -oq "${GITHUB_WORKSPACE}/Nusantara_Tahap19_AndroidReady.zip" -d "${extract_root}"
-            if [[ -f "${extract_root}/project.godot" ]]; then
-              project_dir="${extract_root}"
-            else
-              project_file="$(find "${extract_root}" -type f -name project.godot -print -quit)"
-              if [[ -z "${project_file}" ]]; then
-                echo "::error::project.godot tidak ditemukan di dalam arsip Stage 19."
-                exit 1
-              fi
-              project_dir="$(dirname "${project_file}")"
+            tar -xzf "${bundle}" -C "${extract_root}"
+            cp -a "${extract_root}/nusantara/." "${GITHUB_WORKSPACE}/"
+            rm -f "${GITHUB_WORKSPACE}"/Nusantara_Tahap19_AndroidReady.tar.gz.part*
+            project_dir="${GITHUB_WORKSPACE}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: add Nusantara Tahap 19 Godot project sources"
+              git push origin "HEAD:main"
             fi
           else
             echo "ready=false" >> "${GITHUB_OUTPUT}"
-            echo "Proyek belum diunggah. Tambahkan Nusantara_Tahap19_AndroidReady.zip atau berkas proyek Godot ke root repository."
+            echo "Sumber proyek belum tersedia; unggah paket Tahap 19 terlebih dahulu."
             exit 0
           fi
+          test -f "${project_dir}/project.godot"
           echo "ready=true" >> "${GITHUB_OUTPUT}"
           echo "project_dir=${project_dir}" >> "${GITHUB_OUTPUT}"
-          echo "Proyek ditemukan di: ${project_dir}"
+          echo "Proyek Godot siap: ${project_dir}"
+
+      - name: Set up Python 3.11
+        if: steps.source.outputs.ready == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: ${{ steps.source.outputs.project_dir }}/requirements-build.txt
+
+      - name: Install project build dependencies and generate audio
+        if: steps.source.outputs.ready == 'true'
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+          python tools/make_audio.py
+          test -s audio/tenang.wav
+          test -s audio/alam.wav
 
       - name: Set up Java 17
         if: steps.source.outputs.ready == 'true'
@@ -66,20 +88,29 @@ jobs:
         if: steps.source.outputs.ready == 'true'
         uses: android-actions/setup-android@v4
 
-      - name: Install Android build packages
+      - name: Install Android build packages and debug keystore
         if: steps.source.outputs.ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager \
+            "cmdline-tools;latest" \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
             "ndk;23.2.8568313" \
             "cmake;3.10.2.4988404"
+          mkdir -p "$HOME/.android"
+          if [[ ! -s "$HOME/.android/debug.keystore" ]]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA -keysize 2048 -validity 10000
+          fi
 
-      - name: Set up Godot 4.4.1 and export templates
+      - name: Set up Godot 4.4.1 and Android export templates
         if: steps.source.outputs.ready == 'true'
         uses: chickensoft-games/setup-godot@v2
         with:
@@ -92,16 +123,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sdk_path="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk_path"
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
-          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/android_sdk_path = "$sdk_path"
           export/android/java_sdk_path = "$JAVA_HOME"
           EOF
 
-      - name: Run static checks and seven project tests
+      - name: Run static checks and all seven Godot tests
         if: steps.source.outputs.ready == 'true'
         working-directory: ${{ steps.source.outputs.project_dir }}
         shell: bash
@@ -110,7 +143,7 @@ jobs:
           chmod +x ./build_apk.sh
           ./build_apk.sh --validate-only
 
-      - name: Export debug APK
+      - name: Export Android debug APK
         if: steps.source.outputs.ready == 'true'
         working-directory: ${{ steps.source.outputs.project_dir }}
         shell: bash
@@ -122,7 +155,7 @@ jobs:
           file build/nusantara.apk
           sha256sum build/nusantara.apk | tee build/nusantara.apk.sha256
 
-      - name: Upload APK artifact
+      - name: Upload Android APK artifact
         if: steps.source.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
